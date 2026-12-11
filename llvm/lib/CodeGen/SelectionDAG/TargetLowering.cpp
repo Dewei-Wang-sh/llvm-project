@@ -6275,18 +6275,27 @@ const char *TargetLowering::LowerXConstraint(EVT ConstraintVT) const {
   return nullptr;
 }
 
-Register TargetLowering::getPinRegisterHintNum(const SDNode *N,
-                                               const SelectionDAG &DAG) const {
+StringRef TargetLowering::getPinRegisterHintName(const SDNode *N,
+                                                 const SelectionDAG &DAG) {
   const MDNode *Hint = DAG.getTargetHint(N);
-  if (!Hint || Hint->getNumOperands() != 2 || !N->getNumValues())
-    return Register();
+  if (!Hint || Hint->getNumOperands() != 2)
+    return StringRef();
   auto *Tag = dyn_cast<MDString>(Hint->getOperand(0));
   auto *Name = dyn_cast<MDString>(Hint->getOperand(1));
-  MVT VT = N->getSimpleValueType(0);
-  if (!Tag || !Name || Tag->getString() != "llvm.pin.register" ||
-      (!VT.isInteger() && !VT.isFloatingPoint()))
+  if (!Tag || !Name || Tag->getString() != "llvm.pin.register")
+    return StringRef();
+  return Name->getString();
+}
+
+Register TargetLowering::getPinRegisterHintNum(const SDNode *N,
+                                               const SelectionDAG &DAG) const {
+  StringRef Name = getPinRegisterHintName(N, DAG);
+  if (Name.empty() || !N->getNumValues())
     return Register();
-  return getRegisterByName(Name->getString().str().c_str(), getLLTForMVT(VT),
+  MVT VT = N->getSimpleValueType(0);
+  if (!VT.isInteger() && !VT.isFloatingPoint())
+    return Register();
+  return getRegisterByName(Name.str().c_str(), getLLTForMVT(VT),
                            DAG.getMachineFunction());
 }
 

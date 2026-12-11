@@ -8072,6 +8072,12 @@ name for the value's type. Targets that do not support it ignore it.
 !0 = !{!"a[0:3]"}
 ```
 
+A target may also accept a name that gives a register file but no register:
+the value is then placed in that file, and the register allocator picks the
+register. AMDGPU accepts `"a"` (AGPRs) and `"v"` (VGPRs) for a vector value;
+on an MFMA result or accumulator they select the MFMA form that keeps the
+accumulator in that file.
+
 On an `alloca`, it asks the same of each instruction whose value is stored to
 the `alloca`: when the `alloca` is promoted to registers, each such
 instruction is given the metadata, so the request also covers values stored

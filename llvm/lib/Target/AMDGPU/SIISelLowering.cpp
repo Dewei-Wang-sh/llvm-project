@@ -5280,6 +5280,21 @@ SDValue SITargetLowering::lowerSET_FPENV(SDValue Op, SelectionDAG &DAG) const {
   return DAG.getNode(ISD::TokenFactor, SL, MVT::Other, SetTrapReg, SetModeReg);
 }
 
+const TargetRegisterClass *
+SITargetLowering::getPinRegisterClassHint(const SDNode *N,
+                                          const SelectionDAG &DAG,
+                                          const TargetRegisterClass *RC) const {
+  StringRef Name = getPinRegisterHintName(N, DAG);
+  if (Name != "a" && Name != "v")
+    return nullptr;
+  const SIRegisterInfo *TRI = Subtarget->getRegisterInfo();
+  if (!TRI->hasVectorRegisters(RC))
+    return nullptr;
+  if (Name == "a")
+    return Subtarget->hasMAIInsts() ? TRI->getEquivalentAGPRClass(RC) : nullptr;
+  return TRI->getEquivalentVGPRClass(RC);
+}
+
 Register SITargetLowering::getRegisterByName(const char *RegName, LLT VT,
                                              const MachineFunction &MF) const {
   Register Reg =

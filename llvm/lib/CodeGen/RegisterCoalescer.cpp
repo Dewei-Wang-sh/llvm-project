@@ -2325,8 +2325,14 @@ RegisterCoalescer::JoinResult RegisterCoalescer::joinCopy(
       MCRegister DstHint =
           CP.getSrcIdx() ? TRI->getMatchingSuperReg(Hint, CP.getSrcIdx(), RC)
                          : MCRegister(Hint);
-      if (DstHint && RC->contains(DstHint))
+      // Without a subregister the hint is kept even outside the class, as at
+      // selection: a later pass may move the value to the hinted file (e.g.
+      // an accumulator pinned to an AGPR moved there after scheduling).
+      if (DstHint && (!CP.getSrcIdx() || RC->contains(DstHint)))
         MRI->setPinHint(CP.getDstReg(), DstHint);
+    } else if (!Hint && !MRI->getSimpleHint(CP.getDstReg())) {
+      // A class-only pin: DstReg's class is now within SrcReg's.
+      MRI->setPinHint(CP.getDstReg(), MCRegister());
     }
   }
 

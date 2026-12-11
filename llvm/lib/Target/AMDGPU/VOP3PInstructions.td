@@ -1247,10 +1247,13 @@ class CanUseAGPR_MAI<ValueType vt> {
   code PredicateCode = [{
     const auto *MFI = MF->getInfo<SIMachineFunctionInfo>();
     unsigned NumRegs = }] # !srl(vt.Size, 5) # [{;
-    return !Subtarget->hasGFX90AInsts() ||
-      MFI->selectAGPRFormMFMA(NumRegs) ||
-      (MFI->getMinNumAGPRs() >= NumRegs &&
-       mfmaAccIsHintedAGPR(N, *CurDAG, Subtarget->getRegisterInfo()));
+    if (!Subtarget->hasGFX90AInsts())
+      return true;
+    char Pinned = mfmaAccPinnedFile(N, *CurDAG, Subtarget->getRegisterInfo());
+    if (Pinned == 'v')
+      return false;
+    return MFI->selectAGPRFormMFMA(NumRegs) ||
+      (Pinned == 'a' && MFI->getMinNumAGPRs() >= NumRegs);
   }];
 
   code GISelPredicateCode = [{

@@ -47,6 +47,7 @@ struct VRegInfo {
   } D;
   Register VReg;
   Register PreferredReg;
+  bool PinHint = false;
   SmallVector<Register, 4> AntiHints;
   uint8_t Flags = 0;
 };

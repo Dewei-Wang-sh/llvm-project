@@ -46,27 +46,33 @@ static inline bool getConstantValue(SDValue N, uint32_t &Out) {
   return false;
 }
 
-// True when an MFMA's result or its accumulator is hinted to an AGPR with
-// !llvm.pin.register. The two ends move together, so either is enough to pick
-// the form that writes the AGPR file; otherwise the result is selected into
-// VGPRs and the hint can never be met.
-inline bool mfmaAccIsHintedAGPR(const SDNode *N, const SelectionDAG &DAG,
-                                const SIRegisterInfo *TRI) {
+// The register file an MFMA's accumulator is pinned to with
+// !llvm.pin.register: 'a' for AGPRs, 'v' for VGPRs, 0 for none. The pin may
+// name a register ("a[0:15]") or only the file ("a"), and may be on the
+// result or on the accumulator operand: the two ends share the form, so
+// either decides it. A result pinned to AGPRs needs the form that writes the
+// AGPR file, or the pin can never be met; one pinned to VGPRs needs the other.
+inline char mfmaAccPinnedFile(const SDNode *N, const SelectionDAG &DAG,
+                              const SIRegisterInfo *TRI) {
   const TargetLowering &TLI = DAG.getTargetLoweringInfo();
-  auto HintsAGPR = [&](const SDNode *P) {
-    Register Reg = TLI.getPinRegisterHintNum(P, DAG);
-    return Reg &&
-           SIRegisterInfo::isAGPRClass(TRI->getPhysRegBaseClass(Reg.asMCReg()));
+  auto FileOf = [&](const SDNode *P) -> char {
+    if (Register Reg = TLI.getPinRegisterHintNum(P, DAG))
+      return SIRegisterInfo::isAGPRClass(
+                 TRI->getPhysRegBaseClass(Reg.asMCReg()))
+                 ? 'a'
+                 : 'v';
+    StringRef Name = TargetLowering::getPinRegisterHintName(P, DAG);
+    return Name == "a" || Name == "v" ? Name[0] : 0;
   };
-  if (HintsAGPR(N))
-    return true;
+  if (char F = FileOf(N))
+    return F;
   // Operand 0 is the intrinsic id, so the accumulator is operand 3.
   if (N->getNumOperands() < 4)
-    return false;
+    return 0;
   SDValue SrcC = N->getOperand(3);
   while (SrcC.getOpcode() == ISD::BITCAST)
     SrcC = SrcC.getOperand(0);
-  return HintsAGPR(SrcC.getNode());
+  return FileOf(SrcC.getNode());
 }
 
 /// AMDGPU specific code to select AMDGPU machine instructions for

@@ -891,7 +891,9 @@ public:
   }
 
   /// Set an explicitly requested hint for \p VReg, one that should be kept
-  /// when \p VReg is coalesced or split.
+  /// when \p VReg is coalesced or split. With no \p PrefReg it is a
+  /// class-only pin: the value is to stay in the register file of its current
+  /// class, and the allocator picks the register.
   void setPinHint(Register VReg, MCRegister PrefReg) {
     setSimpleHint(VReg, PrefReg);
     PinHintRegs.insert(VReg);

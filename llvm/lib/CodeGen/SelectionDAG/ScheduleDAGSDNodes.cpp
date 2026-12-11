@@ -880,6 +880,9 @@ EmitSchedule(MachineBasicBlock::iterator &InsertPos) {
   bool HasDbg = DAG->hasDebugValues();
   // Virtual registers to hint, from !llvm.pin.register target hints.
   SmallVector<std::pair<Register, Register>, 4> PinHints;
+  // Values with a class-only pin (a register file, no register), and their
+  // nodes.
+  SmallVector<std::pair<Register, SDNode *>, 4> PinClasses;
   const TargetLowering &TLI = DAG->getTargetLoweringInfo();
 
   // Emit a node, and determine where its first instruction is for debuginfo.
@@ -899,9 +902,14 @@ EmitSchedule(MachineBasicBlock::iterator &InsertPos) {
     Emitter.EmitNode(Node, IsClone, IsCloned, VRBaseMap);
     MachineBasicBlock::iterator After = GetPrevInsn(Emitter.getInsertPos());
 
-    if (Register PinReg = TLI.getPinRegisterHintNum(Node, *DAG))
+    if (Register PinReg = TLI.getPinRegisterHintNum(Node, *DAG)) {
       if (Register VReg = VRBaseMap.lookup(SDValue(Node, 0)); VReg.isVirtual())
         PinHints.emplace_back(VReg, PinReg);
+    } else if (Node->getNumValues() &&
+               !TargetLowering::getPinRegisterHintName(Node, *DAG).empty()) {
+      if (Register VReg = VRBaseMap.lookup(SDValue(Node, 0)); VReg.isVirtual())
+        PinClasses.emplace_back(VReg, Node);
+    }
 
     // If the iterator did not change, no instructions were inserted.
     if (Before == After)
@@ -1112,6 +1120,23 @@ EmitSchedule(MachineBasicBlock::iterator &InsertPos) {
     if (!MRI.getRegClass(VReg)->contains(PinReg))
       MRI.recomputeRegClass(VReg);
     MRI.setPinHint(VReg, PinReg);
+  }
+  // A class-only pin puts the value in the class of the named file, widening
+  // first where the uses allow, and records a pin with no register: the
+  // allocator picks the register, and later passes keep the value in that
+  // file. If the value cannot go there, there is no pin.
+  for (auto [VReg, Node] : PinClasses) {
+    const TargetRegisterClass *Want =
+        TLI.getPinRegisterClassHint(Node, *DAG, MRI.getRegClass(VReg));
+    if (!Want)
+      continue;
+    if (!MRI.constrainRegClass(VReg, Want)) {
+      MRI.recomputeRegClass(VReg);
+      Want = TLI.getPinRegisterClassHint(Node, *DAG, MRI.getRegClass(VReg));
+      if (!Want || !MRI.constrainRegClass(VReg, Want))
+        continue;
+    }
+    MRI.setPinHint(VReg, MCRegister());
   }
 
   InsertPos = Emitter.getInsertPos();

@@ -5673,6 +5673,22 @@ public:
   Register getPinRegisterHintNum(const SDNode *N,
                                  const SelectionDAG &DAG) const;
 
+  /// The register name of the target hint of \p N if getPinRegisterHint made
+  /// it, else an empty string.
+  static StringRef getPinRegisterHintName(const SDNode *N,
+                                          const SelectionDAG &DAG);
+
+  /// For a pin hint that names a register file but no register (a class-only
+  /// pin, e.g. "a" or "v" on AMDGPU), return the class in that file for a
+  /// value now in \p RC: the value is put in that class where its uses allow,
+  /// and the register allocator picks the register. Null if \p N has no such
+  /// hint or the target has none for \p RC. By default none.
+  virtual const TargetRegisterClass *
+  getPinRegisterClassHint(const SDNode *N, const SelectionDAG &DAG,
+                          const TargetRegisterClass *RC) const {
+    return nullptr;
+  }
+
   //===--------------------------------------------------------------------===//
   // Div utility functions
   //
