@@ -24,6 +24,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "GCNSchedStrategy.h"
+#include "AMDGPUAGPRPartition.h"
 #include "AMDGPUIGroupLP.h"
 #include "GCNRegPressure.h"
 #include "GCNRematStrategy.h"
@@ -35,6 +36,7 @@
 #include "llvm/CodeGen/CalcSpillWeights.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineBlockFrequencyInfo.h"
+#include "llvm/CodeGen/MachineLoopInfo.h"
 #include "llvm/CodeGen/MachineOperand.h"
 #include "llvm/CodeGen/RegisterPressure.h"
 #include "llvm/MC/MCSchedule.h"
@@ -1260,6 +1262,18 @@ void GCNScheduleDAGMILive::finalizeSchedule() {
   RegionsWithHighRP.reset();
   RegionsWithExcessRP.reset();
   RegionsWithIGLPInstrs.reset();
+
+  // With -amdgpu-agpr-partition-presched, decide the AGPR values before the
+  // stages read the register pressure: VGPR-form accumulators would count as
+  // arch VGPRs and trigger rematerialization into loops.
+  if (AMDGPU::isAGPRPartitionPreSchedEnabled())
+    AMDGPU::partitionAGPRs(
+        MF, *LIS,
+        [&](const MachineBasicBlock &MBB) {
+          unsigned D = MLI ? MLI->getLoopDepth(&MBB) : 0;
+          return double(1u << std::min(3 * D, 30u));
+        },
+        "pre-sched");
 
   runSchedStages();
 }

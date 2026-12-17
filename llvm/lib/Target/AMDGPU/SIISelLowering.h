@@ -496,6 +496,15 @@ public:
   SDValue lowerSET_FPENV(SDValue Op, SelectionDAG &DAG) const;
   SDValue lowerROTR(SDValue Op, SelectionDAG &DAG) const;
 
+  MDNode *getTargetHint(const Instruction &I) const override {
+    return getPinRegisterHint(I);
+  }
+
+  /// "a" and "v" pin a vector value to the AGPR or the VGPR file.
+  const TargetRegisterClass *
+  getPinRegisterClassHint(const SDNode *N, const SelectionDAG &DAG,
+                          const TargetRegisterClass *RC) const override;
+
   Register getRegisterByName(const char* RegName, LLT VT,
                              const MachineFunction &MF) const override;
 
