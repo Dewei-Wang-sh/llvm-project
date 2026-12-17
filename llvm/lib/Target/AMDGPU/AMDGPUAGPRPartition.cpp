@@ -71,6 +71,8 @@
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/CodeGen/LiveIntervals.h"
 #include "llvm/CodeGen/MachineBlockFrequencyInfo.h"
+#include "llvm/CodeGen/MachineDominators.h"
+#include "llvm/CodeGen/MachineLoopInfo.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
@@ -113,6 +115,12 @@ static cl::opt<bool> PartitionPreSched(
     cl::desc("Also decide at the start of the GCN scheduler (before its "
              "stages read register pressure); off: only before RA"),
     cl::init(false), cl::Hidden);
+
+static cl::opt<bool> PartitionExitSplit(
+    "amdgpu-agpr-partition-exit-split",
+    cl::desc("Give MFMA values a new register after a loop, so the part of a "
+             "web after the loop is decided on its own"),
+    cl::init(true), cl::Hidden);
 
 static cl::opt<bool> PartitionReport(
     "amdgpu-agpr-partition-report",
@@ -618,6 +626,112 @@ bool AMDGPU::partitionAGPRs(
   if (!NumMoved)
     return false;
 
+  // 4b. Tail split. A web moved to AGPRs for a loop usually need not stay
+  //     there after it: pressure is low and VALU reads it (rescale,
+  //     normalize, convert), each read or write back a copy. For a
+  //     top-level loop with one exit block, entered from outside only at
+  //     that block, and from which the loop cannot be reached again, the
+  //     registers of a moved accumulator web get a new register in the code
+  //     after the loop, from one COPY out of the AGPRs at the exit. Done
+  //     when those VALU copies cost more than the exit COPY, and the tail
+  //     fits the arch VGPRs after the loop. The decision above is unchanged;
+  //     only the tail leaves the AGPRs.
+  SmallPtrSet<const MachineInstr *, 16> ExitCopies;
+  DenseSet<Register> TailRegs; // web registers wholly after a loop: not pinned
+  unsigned NumTails = 0;
+  if (PartitionExitSplit && NumMoved) {
+    MachineDominatorTree MDT(MF);
+    MachineLoopInfo MLI(MDT);
+    for (MachineLoop *L : MLI) {
+      MachineBasicBlock *Exit = L->getUniqueExitBlock();
+      if (!Exit)
+        continue;
+      SmallPtrSet<MachineBasicBlock *, 32> After;
+      SmallVector<MachineBasicBlock *, 16> Work{Exit};
+      bool Bad = false;
+      while (!Work.empty() && !Bad) {
+        MachineBasicBlock *B = Work.pop_back_val();
+        if (L->contains(B))
+          Bad = true;
+        else if (After.insert(B).second)
+          append_range(Work, B->successors());
+      }
+      for (MachineBasicBlock *B : After)
+        if (B != Exit && any_of(B->predecessors(), [&](MachineBasicBlock *P) {
+              return !After.count(P);
+            }))
+          Bad = true;
+      if (Bad)
+        continue;
+      std::vector<char> InAfter(N);
+      for (size_t I = 0; I < N; ++I)
+        InAfter[I] = After.count(LIS.getMBBFromIndex(BP.Slots[I])) != 0;
+      auto IsAfter = [&](const MachineOperand &MO) {
+        return After.count(MO.getParent()->getParent()) != 0;
+      };
+      for (unsigned WI = 0; WI < Webs.size(); ++WI) {
+        Web &W = Webs[WI];
+        if (!W.Moved || !W.Acc || W.PinnedAGPR)
+          continue;
+        double TailCost = 0, ExitCost = 0;
+        for (Register R : W.Regs) {
+          for (MachineOperand &MO : MRI.reg_nodbg_operands(R))
+            if (IsAfter(MO) && !TakesAGPR(*MO.getParent(), MO, WI))
+              TailCost += OpDwords(MO) * Freq(*MO.getParent()->getParent());
+          if (LIS.hasInterval(R) && LIS.isLiveInToMBB(LIS.getInterval(R), Exit))
+            ExitCost += divideCeil(TRI->getRegSizeInBits(*MRI.getRegClass(R)), 32) *
+                        Freq(*Exit);
+        }
+        if (TailCost <= ExitCost)
+          continue;
+        bool Fit = true;
+        for (size_t I = 0; I < N && Fit; ++I)
+          if (InAfter[I] && VG[I] + W.Live[I] > Limit)
+            Fit = false;
+        if (!Fit)
+          continue;
+        for (size_t I = 0; I < N; ++I)
+          if (InAfter[I]) {
+            VG[I] += W.Live[I];
+            AG[I] -= W.Live[I];
+          }
+        ++NumTails;
+        for (Register R : W.Regs) {
+          bool InLoopOrBefore = false, HasAfter = false;
+          for (MachineOperand &MO : MRI.reg_operands(R))
+            (IsAfter(MO) ? HasAfter : InLoopOrBefore) = true;
+          if (!HasAfter)
+            continue;
+          if (!InLoopOrBefore) {
+            TailRegs.insert(R);
+            continue;
+          }
+          Register New = MRI.createVirtualRegister(MRI.getRegClass(R));
+          bool LiveIn =
+              LIS.hasInterval(R) && LIS.isLiveInToMBB(LIS.getInterval(R), Exit);
+          for (MachineOperand &MO : make_early_inc_range(MRI.reg_operands(R)))
+            if (IsAfter(MO))
+              MO.setReg(New);
+          if (LiveIn) {
+            MachineInstr *Copy =
+                BuildMI(*Exit, Exit->getFirstNonPHI(), DebugLoc(),
+                        TII->get(TargetOpcode::COPY), New)
+                    .addReg(R);
+            LIS.InsertMachineInstrInMaps(*Copy);
+            ExitCopies.insert(Copy);
+          }
+          LIS.removeInterval(R);
+          LIS.createAndComputeVirtRegInterval(R);
+          LIS.createAndComputeVirtRegInterval(New);
+        }
+      }
+    }
+  }
+  if (PartitionReport && NumTails)
+    errs() << "agpr-partition " << Where << " " << MF.getName() << ": "
+           << NumTails << " moved webs keep their tail after a loop in VGPRs ("
+           << ExitCopies.size() << " exit copies)\n";
+
   // 5. Pin and apply: the moved webs get the class-only pin "a", the same
   //    representation as !llvm.pin.register !{!"a"} after selection, and the
   //    instructions are made to agree with it (AGPR-form MFMAs, copies at
@@ -626,6 +740,8 @@ bool AMDGPU::partitionAGPRs(
   for (Web &W : Webs)
     if (W.Moved)
       for (Register R : W.Regs) {
+        if (TailRegs.count(R))
+          continue;
         AMDGPU::pinToAGPRFile(MRI, *TRI, R);
         Pinned.push_back(R);
       }
