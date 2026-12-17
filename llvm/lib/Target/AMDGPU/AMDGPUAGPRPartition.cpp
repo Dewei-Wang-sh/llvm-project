@@ -15,8 +15,13 @@
 /// before register allocation, then splits the values between the two files
 /// from the register pressure of the final order.
 ///
+/// 0. Fixed registers. Values the user holds in named registers (COPYs to
+///    and from physical AGPRs, or arch VGPRs of a kernel other than live-ins)
+///    count as taken in the pressure below.
 /// 1. Webs. Union-find over virtual registers joined by MFMA C<->D and by
-///    full-width copies. Candidates are the webs with an MFMA result (moving
+///    full-width copies, except copies from a value copied whole into several
+///    registers (a shared initial value): each of those starts its own web,
+///    so independent accumulator tiles stay separate webs. Candidates are the webs with an MFMA result (moving
 ///    one switches its MFMAs to the AGPR form) and, with
 ///    -amdgpu-agpr-partition-operands (default on), the webs of MFMA A/B
 ///    operands (AV operands in either form).
@@ -43,7 +48,9 @@
 ///
 /// The user's pins come first: a web with a value pinned to a VGPR, or to the
 /// VGPR file, stays; a web with a value pinned to an AGPR that ISel could not
-/// meet moves before the greedy cover if it fits.
+/// meet moves before the greedy cover if it fits. The pass also runs where the
+/// user pinned some values, and pins further webs only where pressure is
+/// still over budget.
 ///
 /// With LLVM's GCN scheduler, -amdgpu-agpr-partition-presched also decides at
 /// the start of GCNScheduleDAGMILive::finalizeSchedule, before stages that
@@ -57,9 +64,11 @@
 #include "AMDGPU.h"
 #include "GCNSubtarget.h"
 #include "SIInstrInfo.h"
+#include "SIMachineFunctionInfo.h"
 #include "SIRegisterInfo.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/EquivalenceClasses.h"
+#include "llvm/ADT/SmallSet.h"
 #include "llvm/CodeGen/LiveIntervals.h"
 #include "llvm/CodeGen/MachineBlockFrequencyInfo.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
@@ -336,7 +345,43 @@ bool AMDGPU::partitionAGPRs(
     return SIRegisterInfo::isVGPRClass(RC) || TRI->isVectorSuperClass(RC);
   };
 
+  // 0. The user's fixed registers. Values held in named registers
+  //    (llvm.read/write_register of a vector register) are COPYs to and from
+  //    physical registers. They are not webs, but they hold registers: their
+  //    live ranges count in the pressure below, or moving webs next to them
+  //    overfills the AGPR file and spills. Any AGPR counts; an arch VGPR
+  //    counts in a kernel unless it is a live-in (workitem ids), as kernels
+  //    have no VGPR ABI.
+  SmallSet<MCRegister, 32> FixedRegs;
+  bool IsEntry = MF.getInfo<SIMachineFunctionInfo>()->isEntryFunction();
+  for (MachineBasicBlock &MBB : MF)
+    for (MachineInstr &MI : MBB) {
+      if (!MI.isCopy())
+        continue;
+      for (const MachineOperand &MO : MI.operands()) {
+        if (!MO.isReg() || !MO.getReg().isPhysical())
+          continue;
+        MCRegister P = MO.getReg().asMCReg();
+        if (TRI->isAGPR(MRI, P) ||
+            (TRI->isVGPR(MRI, P) && IsEntry && !MRI.isLiveIn(P)))
+          for (MCRegister Sub : TRI->subregs_inclusive(P))
+            if (TRI->getRegSizeInBits(*TRI->getPhysRegBaseClass(Sub)) == 32)
+              FixedRegs.insert(Sub);
+      }
+    }
+
   // 1. Webs.
+  // A value copied whole into more than one register (a zero copied into
+  // every accumulator tile) is shared, not part of a chain: joining through
+  // it would glue independent tiles into one web that moves all or nothing.
+  // Such copies start a web of their own; the copy from the shared value is
+  // a cost, paid once.
+  DenseMap<Register, unsigned> FullCopyUses;
+  for (MachineBasicBlock &MBB : MF)
+    for (MachineInstr &MI : MBB)
+      if (MI.isCopy() && !MI.getOperand(0).getSubReg() &&
+          !MI.getOperand(1).getSubReg() && MI.getOperand(1).getReg().isVirtual())
+        ++FullCopyUses[MI.getOperand(1).getReg()];
   EquivalenceClasses<unsigned> EC;
   DenseSet<unsigned> Seeds, AccSeeds;
   for (MachineBasicBlock &MBB : MF)
@@ -369,7 +414,8 @@ bool AMDGPU::partitionAGPRs(
         if (IsVGPRVReg(D) && IsVGPRVReg(S) &&
             TRI->getRegSizeInBits(*MRI.getRegClass(D)) ==
                 TRI->getRegSizeInBits(*MRI.getRegClass(S)) &&
-            !MI.getOperand(0).getSubReg() && !MI.getOperand(1).getSubReg())
+            !MI.getOperand(0).getSubReg() && !MI.getOperand(1).getSubReg() &&
+            FullCopyUses.lookup(S) <= 1)
           EC.unionSets(D, S);
       }
     }
@@ -469,6 +515,13 @@ bool AMDGPU::partitionAGPRs(
   const size_t N = BP.numPoints();
   std::vector<int> VG(BP.Press[0].begin(), BP.Press[0].begin() + N);
   std::vector<int> AG(BP.Press[1].begin(), BP.Press[1].begin() + N);
+  for (MCRegister P : FixedRegs) {
+    const LiveRange &LR = LIS.getRegUnit(*TRI->regunits(P).begin());
+    std::vector<int> &Bank = TRI->isAGPR(MRI, P) ? AG : VG;
+    for (size_t I = 0; I < N; ++I)
+      if (LR.liveAt(BP.Slots[I]))
+        ++Bank[I];
+  }
   for (Web &W : Webs) {
     W.Live.assign(N, 0);
     for (Register R : W.Regs) {
@@ -543,14 +596,23 @@ bool AMDGPU::partitionAGPRs(
            << "); arch VGPR peak " << PeakV0 << " -> "
            << *std::max_element(VG.begin(), VG.end()) << " (budget " << MaxV
            << " margin " << PartitionMargin << "), AGPR peak "
-           << *std::max_element(AG.begin(), AG.end()) << "/" << MaxA << "\n";
+           << *std::max_element(AG.begin(), AG.end()) << "/" << MaxA << "; "
+           << FixedRegs.size() << " fixed user registers\n";
     for (unsigned WI = 0; WI < Webs.size(); ++WI) {
       const Web &W = Webs[WI];
       errs() << "  web " << WI << ": " << W.Regs.size() << " regs, peak "
              << *std::max_element(W.Live.begin(), W.Live.end()) << " dw, "
              << (W.Movable ? "" : "not movable, ")
              << (W.PinnedAGPR ? "pinned to AGPR, " : "") << "copies " << W.Copies
-             << " dw cost " << W.Cost << (W.Moved ? "  -> AGPR" : "") << "\n";
+             << " dw cost " << W.Cost << (W.Moved ? "  -> AGPR" : "");
+      if (!W.Moved && W.Movable) {
+        long G = 0;
+        for (size_t I = 0; I < N; ++I)
+          if (VG[I] > Limit)
+            G += std::min(W.Live[I], VG[I] - Limit);
+        errs() << "  [gain " << G << (Fits(W) ? "" : ", no AGPR room") << "]";
+      }
+      errs() << "\n";
     }
   }
   if (!NumMoved)
