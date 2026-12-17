@@ -210,13 +210,17 @@ struct VirtualRegisterDefinition {
   // AssignedPhys: physical register only (e.g. '$r5'); virtregs are rejected.
   StringValue SplitFrom;
   StringValue AssignedPhys;
+  // A requested hint (MachineRegisterInfo::setPinHint): the preferred
+  // register, or with none, the register file of the class.
+  bool PinHint = false;
 
   // TODO: Serialize the target specific register hints.
 
   bool operator==(const VirtualRegisterDefinition &Other) const {
     return ID == Other.ID && Class == Other.Class &&
            PreferredRegister == Other.PreferredRegister &&
-           SplitFrom == Other.SplitFrom && AssignedPhys == Other.AssignedPhys;
+           SplitFrom == Other.SplitFrom && AssignedPhys == Other.AssignedPhys &&
+           PinHint == Other.PinHint;
   }
 };
 
@@ -240,6 +244,8 @@ template <> struct MappingTraits<VirtualRegisterDefinition> {
       YamlIO.mapOptional("split-from", Reg.SplitFrom, StringValue());
     if (!YamlIO.outputting() || !Reg.AssignedPhys.Value.empty())
       YamlIO.mapOptional("assigned-phys", Reg.AssignedPhys, StringValue());
+    if (!YamlIO.outputting() || Reg.PinHint)
+      YamlIO.mapOptional("pin-hint", Reg.PinHint, false);
   }
 
   static const bool flow = true;

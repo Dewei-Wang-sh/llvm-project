@@ -1245,9 +1245,16 @@ class MAIFrag<SDPatternOperator Op, bit HasAbid = true, bit Scaled = false> : Pa
 
 class CanUseAGPR_MAI<ValueType vt> {
   code PredicateCode = [{
-    return !Subtarget->hasGFX90AInsts() ||
-      MF->getInfo<SIMachineFunctionInfo>()->selectAGPRFormMFMA(
-        }] # !srl(vt.Size, 5) # ");";
+    const auto *MFI = MF->getInfo<SIMachineFunctionInfo>();
+    unsigned NumRegs = }] # !srl(vt.Size, 5) # [{;
+    if (!Subtarget->hasGFX90AInsts())
+      return true;
+    char Pinned = mfmaAccPinnedFile(N, *CurDAG, Subtarget->getRegisterInfo());
+    if (Pinned == 'v')
+      return false;
+    return MFI->selectAGPRFormMFMA(NumRegs) ||
+      (Pinned == 'a' && MFI->getMinNumAGPRs() >= NumRegs);
+  }];
 
   code GISelPredicateCode = [{
     return !Subtarget->hasGFX90AInsts() ||

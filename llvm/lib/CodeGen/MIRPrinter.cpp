@@ -322,6 +322,7 @@ static void convertMRI(yaml::MachineFunction &YamlMF, const MachineFunction &MF,
     Register PreferredReg = RegInfo.getSimpleHint(Reg);
     if (PreferredReg)
       printRegMIR(PreferredReg, VReg.PreferredRegister, TRI);
+    VReg.PinHint = RegInfo.hasPinHint(Reg);
     printRegFlags(Reg, VReg.RegisterFlags, MF, TRI);
 
     // Print the anti-hints.

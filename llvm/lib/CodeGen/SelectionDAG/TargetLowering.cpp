@@ -6275,6 +6275,30 @@ const char *TargetLowering::LowerXConstraint(EVT ConstraintVT) const {
   return nullptr;
 }
 
+StringRef TargetLowering::getPinRegisterHintName(const SDNode *N,
+                                                 const SelectionDAG &DAG) {
+  const MDNode *Hint = DAG.getTargetHint(N);
+  if (!Hint || Hint->getNumOperands() != 2)
+    return StringRef();
+  auto *Tag = dyn_cast<MDString>(Hint->getOperand(0));
+  auto *Name = dyn_cast<MDString>(Hint->getOperand(1));
+  if (!Tag || !Name || Tag->getString() != "llvm.pin.register")
+    return StringRef();
+  return Name->getString();
+}
+
+Register TargetLowering::getPinRegisterHintNum(const SDNode *N,
+                                               const SelectionDAG &DAG) const {
+  StringRef Name = getPinRegisterHintName(N, DAG);
+  if (Name.empty() || !N->getNumValues())
+    return Register();
+  MVT VT = N->getSimpleValueType(0);
+  if (!VT.isInteger() && !VT.isFloatingPoint())
+    return Register();
+  return getRegisterByName(Name.str().c_str(), getLLTForMVT(VT),
+                           DAG.getMachineFunction());
+}
+
 SDValue TargetLowering::LowerAsmOutputForConstraint(
     SDValue &Chain, SDValue &Glue, const SDLoc &DL,
     const AsmOperandInfo &OpInfo, SelectionDAG &DAG) const {

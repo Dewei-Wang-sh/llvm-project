@@ -759,6 +759,10 @@ bool MIRParserImpl::parseRegisterInfo(PerFunctionMIParsingState &PFS,
                                  VReg.PreferredRegister.Value, Error))
         return error(Error, VReg.PreferredRegister.SourceRange);
     }
+    if (VReg.PinHint && Info.Kind != VRegInfo::NORMAL)
+      return error(VReg.Class.SourceRange.Start,
+                   Twine("pin-hint can only be set for normal vregs"));
+    Info.PinHint = VReg.PinHint;
 
     for (const auto &FlagStringValue : VReg.RegisterFlags) {
       uint8_t FlagValue;
@@ -889,7 +893,9 @@ bool MIRParserImpl::setupRegisterInfo(const PerFunctionMIParsingState &PFS,
       }
 
       MRI.setRegClass(Reg, Info.D.RC);
-      if (Info.PreferredReg != 0)
+      if (Info.PinHint && !Info.PreferredReg.isVirtual())
+        MRI.setPinHint(Reg, Info.PreferredReg.asMCReg());
+      else if (Info.PreferredReg != 0)
         MRI.setSimpleHint(Reg, Info.PreferredReg);
       if (!Info.AntiHints.empty())
         MRI.addRegAllocationAntiHints(Reg, Info.AntiHints);

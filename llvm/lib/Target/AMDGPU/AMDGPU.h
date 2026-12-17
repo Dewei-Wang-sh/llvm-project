@@ -222,6 +222,12 @@ private:
 void initializeAMDGPUPrepareAGPRAllocLegacyPass(PassRegistry &);
 extern char &AMDGPUPrepareAGPRAllocLegacyID;
 
+/// After scheduling, split vector values between the arch VGPR and the AGPR
+/// file (-amdgpu-agpr-partition, AMDGPUAGPRPartition.cpp).
+void initializeAMDGPUAGPRPartitionLegacyPass(PassRegistry &);
+extern char &AMDGPUAGPRPartitionLegacyID;
+
+
 void initializeAMDGPUReserveWWMRegsLegacyPass(PassRegistry &);
 extern char &AMDGPUReserveWWMRegsLegacyID;
 
