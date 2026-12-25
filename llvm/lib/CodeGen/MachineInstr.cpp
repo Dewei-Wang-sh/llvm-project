@@ -1527,8 +1527,18 @@ static bool MemOperandsHaveAlias(const MachineFrameInfo &MFI,
   if (!ValA || !ValB)
     return true;
 
-  assert((OffsetA >= 0) && "Negative MachineMemOperand offset");
-  assert((OffsetB >= 0) && "Negative MachineMemOperand offset");
+  // A negative offset (e.g. an AMDGPU LDS-DMA immediate offset applied to the
+  // pointer) puts the access before the IR value, which a forward-sized
+  // MemoryLocation cannot describe. Ask AA with a size covering both sides of
+  // the pointer: it can still separate distinct underlying objects, noalias
+  // arguments and scoped/TBAA metadata, but not offsets within one object.
+  if (OffsetA < 0 || OffsetB < 0) {
+    MemoryLocation LocA(ValA, LocationSize::beforeOrAfterPointer(),
+                        UseTBAA ? MMOa->getAAInfo() : AAMDNodes());
+    MemoryLocation LocB(ValB, LocationSize::beforeOrAfterPointer(),
+                        UseTBAA ? MMOb->getAAInfo() : AAMDNodes());
+    return !AA->isNoAlias(LocA, LocB);
+  }
 
   // If Scalable Location Size has non-zero offset, Width + Offset does not work
   // at the moment
